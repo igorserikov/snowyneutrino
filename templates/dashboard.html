@@ -20,27 +20,26 @@
 
   <section>
     <h2>Create cluster</h2>
-    {% if infrastructure_mode in ['mock', 'local'] %}
-    <p>{% if infrastructure_mode == 'local' %}Local mode uses Terraform to manage one Docker Trino container.{% else %}Mock mode uses the local Docker Trino service.{% endif %} Provider and region are saved as metadata only.</p>
-    {% if counts.total > 0 %}<p>Only one local Trino cluster is allowed. Delete the current cluster before creating another.</p>{% endif %}
-    {% endif %}
+    <p>The default local cluster is created automatically. New clusters use AWS EKS and Terraform. Set <code>AWS_ALLOWED_CIDRS</code> and replace <code>aws_s3_bucket</code> with an existing bucket in the selected region.</p>
 
     <div class="create-layout">
       <div class="json-editor-panel">
         <label for="cluster-params">Cluster parameters (JSON)</label>
         <textarea id="cluster-params" class="cluster-json" spellcheck="false" aria-label="Cluster parameters as JSON">{
-  "name": "mock-cluster",
+  "name": "aws-cluster",
   "provider": "AWS",
   "region": "us-east-1",
-  "trino_version": "455",
+  "trino_version": "483",
   "worker_count": 2,
   "worker_cpu": "2",
   "worker_memory": "4Gi",
   "coordinator_cpu": "2",
-  "coordinator_memory": "4Gi"
+  "coordinator_memory": "4Gi",
+  "aws_instance_type": "m6i.xlarge",
+  "aws_s3_bucket": "your-existing-bucket"
 }</textarea>
         <p id="json-error" class="json-error" role="alert"></p>
-        <button id="create-button" type="button" onclick="createCluster()" {% if infrastructure_mode in ['mock', 'local'] and counts.total > 0 %}disabled{% endif %}>Create</button>
+        <button id="create-button" type="button" onclick="createCluster()">Create AWS cluster</button>
         <p id="message" role="status" aria-live="polite"></p>
       </div>
       <aside class="request-panel">

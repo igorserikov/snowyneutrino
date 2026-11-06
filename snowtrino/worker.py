@@ -45,7 +45,7 @@ def process(operation_id: str):
             payload = json.loads(op.payload or "{}")
             if op.kind == "create":
                 cluster.status = "provisioning"
-                op.logs += "Provisioning local Trino infrastructure.\n"
+                op.logs += f"Provisioning {cluster.provider} Trino infrastructure.\n"
                 db.commit()
                 cluster.status = "starting"
                 cluster.endpoint = provider.apply(cluster)

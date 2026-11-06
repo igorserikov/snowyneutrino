@@ -11,7 +11,7 @@ Copy-Item .env.example .env
 docker compose up --build --remove-orphans
 ```
 
-Open http://localhost:8000. PostgreSQL stores clusters, operations, query history, and Iceberg catalog metadata. The API starts its operation worker automatically; queued lifecycle requests remain in the database across web-process restarts. In mock mode, the app uses one local Trino container and waits for `SELECT 1` to succeed before marking the cluster ready. The Trino HTTP and RustFS ports are bound to localhost only. Mock lifecycle actions update the app's cluster state; the shared Trino and RustFS services stay running until Docker Compose stops them.
+Open http://localhost:8000. PostgreSQL stores clusters, operations, query history, and Iceberg catalog metadata. On startup, the app creates one default `local-cluster` and starts its operation worker automatically. In mock mode, it connects that cluster to the Compose Trino service. Mock lifecycle actions update the app's cluster state; the shared Trino and RustFS services stay running until Docker Compose stops them. The UI can also queue AWS cluster provisioning when AWS credentials and `AWS_ALLOWED_CIDRS` are configured.
 
 The mock Trino image includes the read-only TPC-H sample catalog and a writable Iceberg catalog backed by RustFS, an S3-compatible object store. For example, open the cluster's SQL page and run:
 
@@ -114,14 +114,14 @@ docker compose stop trino
 alembic upgrade head
 ```
 
-Then, from the project root with the virtual environment active, start the API; it starts the worker automatically:
+Then, from the project root with the virtual environment active, start the API; it creates the default local cluster and starts the worker automatically:
 
 ```powershell
 uvicorn snowtrino.main:app --reload
 ```
 
 
-The API and embedded worker load `.env` from the project root. If you started Trino through the previous Compose mock setup, stop that service first to free port 8080. Delete any existing cluster in the dashboard before creating the single Terraform-managed cluster. When a cluster is created, the worker runs Terraform `init`, `plan`, and `apply`; the local Docker provider creates `snowtrino-local-trino` and publishes its HTTP port on `127.0.0.1:8080`. Stop destroys that container, Start recreates it, and Delete destroys it and removes the cluster record. Terraform state is local under `terraform/local` and is ignored by Git. Scaling a single local Trino container is not supported. `.env.example` is for the full Docker Compose stack, which keeps its standalone Trino service in mock mode.
+The API and embedded worker load `.env` from the project root. If you started Trino through the previous Compose mock setup, stop that service first to free port 8080. The automatically created local cluster uses Terraform to create `snowtrino-local-trino` and publish its HTTP port on `127.0.0.1:8080`. Stop destroys that container and Start recreates it. Delete is disabled for the default local cluster. Local Terraform state is stored under `terraform/local` and ignored by Git. Scaling a single local Trino container is not supported. `.env.example` is for the full Docker Compose stack, which keeps its standalone Trino service in mock mode.
 
 ## API
 
@@ -129,20 +129,33 @@ The `/api/v1` endpoints cover cluster create/list/details/start/stop/scale/delet
 
 ## Current implementation boundary
 
-- The mock provider connects to the Trino service in Docker Compose and only simulates lifecycle changes. The local provider uses Terraform and the Docker provider to create one standalone Trino container.
-- `TerraformAdapter` uses argument-list subprocess calls with timeouts and bounded output. The local Docker module is implemented; AWS infrastructure and isolated cloud workspaces are not.
-- AWS Helm deployment, AWS EKS/VPC provisioning, and cloud Trino readiness checks still need implementation before setting infrastructure mode to a real cloud provider. Unsupported providers fail with an actionable configuration error rather than reporting fake success.
-- Azure and GCP return unsupported-provider errors outside mock mode.
+- The mock provider connects the default local cluster to the Trino service in Docker Compose. The local provider uses Terraform and the Docker provider to create one standalone Trino container.
+- AWS cluster creation provisions an isolated VPC, public subnets, EKS control plane and node group, plus a Trino Helm release. AWS Terraform workspaces and state are isolated by cluster ID under `terraform-data/aws/`.
+- `TerraformAdapter` uses argument-list subprocess calls with timeouts and bounded output. The Docker image includes Terraform CLI. AWS credentials are read through the standard AWS credential chain; access keys are never passed as Terraform variables.
+- Azure and GCP cannot be created through the API; AWS is currently the only cloud provider supported.
 - Authentication is not implemented. Keep this service on a trusted local network until an authentication and authorization layer is added.
 
 ## AWS and network setup for a real deployment
 
-The current repository does not provision AWS resources. When adding the AWS provider, use the standard AWS credential chain or an attached IAM role; never store access keys in this app or Terraform variables. Define least-privilege permissions scoped to the selected VPC, EKS cluster, node groups, IAM roles, load balancers, and required AWS Glue/S3 resources. Restrict Trino ingress to trusted application/operator networks, use TLS and authenticated Trino, and keep Terraform state and operation logs private. Choose a remote state backend with locking before multiple operators/workers use real infrastructure. `terraform destroy` must be reviewed against the cluster's state before operating on a real account.
+Before creating AWS clusters, authenticate the process running SnowTrino and Terraform with the AWS credential chain. For a host-run API with a local AWS CLI profile, run `aws sso login --profile <profile>` and set `$env:AWS_PROFILE = '<profile>'` in PowerShell before starting `uvicorn`. Terraform and Boto3 inherit the profile or role credentials; access keys are not included in cluster JSON or Terraform variables. For the full Docker Compose stack, use the AWS override after logging in on the host:
+
+```powershell
+$env:AWS_PROFILE = '<profile>'
+$env:AWS_CONFIG_DIR = "$env:USERPROFILE\.aws"
+$env:AWS_REGION = 'us-east-1'
+docker compose -f docker-compose.yml -f docker-compose.aws.yml up --build
+```
+
+The override mounts the CLI profile and SSO cache read-only; the named `terraform_data` volume keeps each cluster's state across container recreations. For actual S3 stage access, leave `STAGE_S3_ENDPOINT` unset and set `STAGE_S3_REGION` to the bucket's region. The `STAGE_S3_ACCESS_KEY` / `STAGE_S3_SECRET_KEY` settings are only for an explicit key pair, such as the local RustFS mock; temporary explicit credentials can also use `STAGE_S3_SESSION_TOKEN`.
+
+Set `AWS_ALLOWED_CIDRS` in `.env` to comma-separated, restricted IPv4 CIDRs before provisioning, for example `203.0.113.10/32` (replace this documentation-only address with real ranges). Include the public egress IP of the machine running Terraform (for the EKS API) and the SnowTrino server (for the Trino Load Balancer). The same ranges restrict both endpoints; `0.0.0.0/0` is rejected. EKS defaults to Kubernetes `1.37`, the official Trino Helm chart to `1.44.0`, and AWS Trino to `483`; EKS and chart versions can be overridden with `AWS_EKS_VERSION` and `AWS_TRINO_CHART_VERSION`.
+
+The cluster JSON requires `aws_s3_bucket` to name an existing S3 bucket in the selected region. Trino configures the `hive` catalog with AWS Glue and grants its EKS Pod Identity access to that bucket, so the Snowflake-style `COPY INTO` workflow can read stage files and write Hive data there. Create the bucket first; Terraform does not delete it with the cluster.
+
+AWS clusters can be retried after a provisioning failure and deleted through the UI/API, including while provisioning. Deleting runs `terraform destroy` for that cluster's state. AWS Stop is not available yet. Terraform state currently stays on the SnowTrino host/container filesystem; keep `terraform-data/aws/` backed up and do not run multiple workers against the same local state. Configure a remote backend with locking before running multi-instance deployments. AWS infrastructure incurs charges while it exists.
+
+Do not commit credentials, place them in Terraform variables, or send them in chat. Prefer IAM Identity Center locally and an attached IAM role for deployed workloads; use short-lived credentials when a role is unavailable. Grant only the AWS permissions needed for VPC, EKS, IAM roles, and load balancer provisioning. Trino's endpoint is restricted by `AWS_ALLOWED_CIDRS`; Trino authentication and TLS have not been configured. Keep Terraform state and operation logs private. Choose a remote state backend with locking before multiple operators/workers use real infrastructure.
 
 ## Tests and quality
 
 Run `pytest`, `ruff check snowtrino tests`, and `mypy snowtrino` after installing the `dev` extra. Unit tests use SQLite and mocks and do not need cloud credentials. `alembic upgrade head` applies the PostgreSQL- and SQLite-compatible schema.
-
-## Next implementation stage
-
-Complete isolated per-cluster Terraform workspaces and a reviewed AWS EKS module, add a Helm release adapter for Trino plus Iceberg/Glue/S3 catalog settings, implement actual `/v1/info` readiness checks, then validate against a disposable AWS test account and Trino integration environment. Add authentication before exposing this app beyond a trusted local environment.

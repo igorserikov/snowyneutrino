@@ -35,14 +35,24 @@ def _s3_client():
         raise RuntimeError(
             "boto3 is required for stage commands; install the project dependencies"
         ) from exc
-    return boto3.client(
-        "s3",
-        endpoint_url=settings.stage_s3_endpoint,
-        region_name=settings.stage_s3_region,
-        aws_access_key_id=settings.stage_s3_access_key,
-        aws_secret_access_key=settings.stage_s3_secret_key,
-        config=Config(s3={"addressing_style": "path"}),
-    )
+    access_key = settings.stage_s3_access_key
+    secret_key = settings.stage_s3_secret_key
+    if bool(access_key) != bool(secret_key):
+        raise SqlLayerError("Configure both STAGE_S3_ACCESS_KEY and STAGE_S3_SECRET_KEY")
+    client_options: dict[str, object] = {
+        "region_name": settings.stage_s3_region,
+    }
+    if settings.stage_s3_endpoint:
+        client_options["endpoint_url"] = settings.stage_s3_endpoint
+        client_options["config"] = Config(s3={"addressing_style": "path"})
+    if access_key and secret_key:
+        client_options["aws_access_key_id"] = access_key
+        client_options["aws_secret_access_key"] = secret_key
+        if settings.stage_s3_session_token:
+            client_options["aws_session_token"] = settings.stage_s3_session_token
+    # With no explicit key pair, boto3 uses AWS_PROFILE, environment credentials,
+    # shared credentials, web identity, or the attached IAM role provider.
+    return boto3.client("s3", **client_options)
 
 
 def _stage_url(url: str) -> tuple[str, str, str]:

@@ -22,6 +22,7 @@ from snowtrino.worker import run as run_worker
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    ensure_default_local_cluster()
     stop_event = Event()
     worker_thread = Thread(
         target=run_worker, args=(stop_event,), name="snowtrino-worker", daemon=True
@@ -37,6 +38,48 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="SnowTrino", version="0.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
+
+
+def ensure_default_local_cluster() -> None:
+    """Create the single local cluster on first startup, or migrate the old mock slot."""
+    with SessionLocal() as db:
+        deleted_local_rows = db.scalars(select(Cluster).where(
+            Cluster.mock_slot == "local", Cluster.status == ClusterStatus.deleted
+        )).all()
+        for deleted in deleted_local_rows:
+            deleted.mock_slot = None
+        cluster = db.scalar(select(Cluster).where(
+            Cluster.mock_slot == "local", Cluster.status != ClusterStatus.deleted
+        ))
+        if cluster is None:
+            existing_names = set(db.scalars(select(Cluster.name)).all())
+            name = "local-cluster"
+            suffix = 2
+            while name in existing_names:
+                name = f"local-cluster-{suffix}"
+                suffix += 1
+            cluster = Cluster(name=name, provider="LOCAL", region="local",
+                              status=ClusterStatus.pending, mock_slot="local")
+            db.add(cluster)
+            db.flush()
+            db.add(Operation(cluster_id=cluster.id, kind="create", payload="{}"))
+            db.commit()
+            return
+
+        # Existing installations used an AWS provider label for the mock/local cluster.
+        cluster.provider = "LOCAL"
+        cluster.region = "local"
+        if cluster.status == ClusterStatus.failed:
+            running_op = db.scalar(select(Operation.id).where(
+                Operation.cluster_id == cluster.id,
+                Operation.kind == "create",
+                Operation.status.in_(["queued", "running"]),
+            ))
+            if not running_op:
+                cluster.status = ClusterStatus.pending
+                cluster.last_error = None
+                db.add(Operation(cluster_id=cluster.id, kind="create", payload="{}"))
+        db.commit()
 
 
 def get_db():
@@ -67,10 +110,7 @@ def list_clusters(db: Session = Depends(get_db)):
 
 @app.post("/api/v1/clusters", status_code=status.HTTP_202_ACCEPTED)
 def create_cluster(body: ClusterCreate, db: Session = Depends(get_db)):
-    mock_slot = "local" if settings.infrastructure_mode in {"mock", "local"} else None
-    if mock_slot and db.scalar(select(Cluster.id).where(Cluster.status != ClusterStatus.deleted)):
-        raise HTTPException(409, "Only one local Trino cluster is supported; delete the existing cluster first")
-    cluster = Cluster(**body.model_dump(), status=ClusterStatus.pending, mock_slot=mock_slot)
+    cluster = Cluster(**body.model_dump(), status=ClusterStatus.pending)
     db.add(cluster)
     try:
         db.flush()
@@ -79,8 +119,6 @@ def create_cluster(body: ClusterCreate, db: Session = Depends(get_db)):
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        if mock_slot and db.scalar(select(Cluster.id).where(Cluster.status != ClusterStatus.deleted)):
-            raise HTTPException(409, "Only one local Trino cluster is supported; delete the existing cluster first") from exc
         raise HTTPException(409, "A cluster with this name already exists") from exc
     return {"cluster_id": cluster.id, "operation_id": op.id, "status": op.status}
 
@@ -115,6 +153,9 @@ def start_cluster(cluster_id: str, db: Session = Depends(get_db)):
 
 @app.post("/api/v1/clusters/{cluster_id}/stop", status_code=202)
 def stop_cluster(cluster_id: str, db: Session = Depends(get_db)):
+    cluster = db.get(Cluster, cluster_id)
+    if cluster and cluster.provider == "AWS":
+        raise HTTPException(409, "Stopping AWS clusters is not implemented; delete the cluster to remove its resources")
     return enqueue_state(cluster_id, "stop", {"running"}, "stopping", db)
 
 
@@ -125,7 +166,12 @@ def scale_cluster(cluster_id: str, body: ScaleRequest, db: Session = Depends(get
 
 @app.delete("/api/v1/clusters/{cluster_id}", status_code=202)
 def delete_cluster(cluster_id: str, db: Session = Depends(get_db)):
-    return enqueue_state(cluster_id, "delete", {"running", "stopped", "failed"}, "deleting", db)
+    cluster = db.get(Cluster, cluster_id)
+    if cluster and cluster.mock_slot == "local":
+        raise HTTPException(409, "The default local cluster cannot be deleted")
+    return enqueue_state(cluster_id, "delete",
+                         {"pending", "provisioning", "starting", "running", "updating", "stopped", "failed"},
+                         "deleting", db)
 
 
 @app.get("/api/v1/clusters/{cluster_id}/health")

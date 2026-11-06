@@ -1,0 +1,14 @@
+services:
+  web:
+    environment:
+      AWS_PROFILE: ${AWS_PROFILE:?Set AWS_PROFILE to an authenticated AWS CLI profile}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${AWS_REGION:-us-east-1}
+      AWS_CONFIG_FILE: /root/.aws/config
+      AWS_SHARED_CREDENTIALS_FILE: /root/.aws/credentials
+      STAGE_S3_REGION: ${AWS_REGION:-us-east-1}
+      STAGE_S3_ENDPOINT: null
+      STAGE_S3_ACCESS_KEY: null
+      STAGE_S3_SECRET_KEY: null
+    volumes:
+      - ${AWS_CONFIG_DIR:?Set AWS_CONFIG_DIR to the directory containing your .aws profile}:/root/.aws:ro

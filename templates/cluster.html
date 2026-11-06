@@ -22,9 +22,9 @@
     <div class="console-heading">
       <div>
         <h2>SQL Console</h2>
-        <p class="muted">Run SQL against the mock Trino cluster.</p>
+        <p class="muted">Run SQL against this Trino cluster.</p>
       </div>
-      <span class="endpoint-badge" title="Mock Trino endpoint">{{ cluster.endpoint or 'Mock endpoint not available' }}</span>
+      <span class="endpoint-badge" title="Trino endpoint">{{ cluster.endpoint or 'Trino endpoint not available' }}</span>
     </div>
     <label for="sql">Query</label>
     <textarea id="sql" class="sql-editor" spellcheck="false" aria-label="SQL query">SELECT 1</textarea>
