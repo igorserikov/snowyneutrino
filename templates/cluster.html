@@ -14,7 +14,7 @@
   <p><span class="status {{ cluster.status }}">{{ cluster.status }}</span> · {{ cluster.provider }} / {{ cluster.region }} · Trino {{ cluster.trino_version }}</p>
   <dl>
     <dt>Endpoint</dt><dd>{{ cluster.endpoint or 'Not available' }}</dd>
-    <dt>Workers</dt><dd>{{ cluster.worker_count }} × {{ cluster.worker_cpu }} CPU / {{ cluster.worker_memory }}</dd>
+    {% if cluster.provider == 'AWS' %}<dt>EC2 instance</dt><dd>{{ cluster.aws_instance_type }}</dd><dt>S3 bucket</dt><dd>{{ cluster.aws_s3_bucket }}</dd>{% else %}<dt>Workers</dt><dd>{{ cluster.worker_count }} × {{ cluster.worker_cpu }} CPU / {{ cluster.worker_memory }}</dd>{% endif %}
     <dt>Last error</dt><dd>{{ cluster.last_error or 'None' }}</dd>
   </dl>
 

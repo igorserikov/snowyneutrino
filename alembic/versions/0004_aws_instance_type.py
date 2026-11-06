@@ -10,7 +10,7 @@ depends_on = None
 
 def upgrade():
     op.add_column("clusters", sa.Column("aws_instance_type", sa.String(32), nullable=False,
-                                        server_default="m6i.xlarge"))
+                                        server_default="t3.xlarge"))
     op.add_column("clusters", sa.Column("aws_s3_bucket", sa.String(63), nullable=True))
 
 

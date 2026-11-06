@@ -43,7 +43,7 @@ class Cluster(Base):
     worker_memory: Mapped[str] = mapped_column(String(16), default="4Gi")
     coordinator_cpu: Mapped[str] = mapped_column(String(16), default="2")
     coordinator_memory: Mapped[str] = mapped_column(String(16), default="4Gi")
-    aws_instance_type: Mapped[str] = mapped_column(String(32), nullable=False, default="m6i.xlarge")
+    aws_instance_type: Mapped[str] = mapped_column(String(32), nullable=False, default="t3.xlarge")
     aws_s3_bucket: Mapped[str | None] = mapped_column(String(63))
     terraform_state_ref: Mapped[str | None] = mapped_column(String(512))
     last_error: Mapped[str | None] = mapped_column(Text)

@@ -20,7 +20,7 @@
 
   <section>
     <h2>Create cluster</h2>
-    <p>The default local cluster is created automatically. New clusters use AWS EKS and Terraform. Set <code>AWS_ALLOWED_CIDRS</code> and replace <code>aws_s3_bucket</code> with an existing bucket in the selected region.</p>
+    <p>The default local cluster is created automatically. New clusters use one AWS EC2 instance running the same Trino Docker image as the local deployment. Set <code>AWS_ALLOWED_CIDRS</code>; SnowTrino creates a private S3 warehouse bucket automatically.</p>
 
     <div class="create-layout">
       <div class="json-editor-panel">
@@ -29,14 +29,8 @@
   "name": "aws-cluster",
   "provider": "AWS",
   "region": "us-east-1",
-  "trino_version": "483",
-  "worker_count": 2,
-  "worker_cpu": "2",
-  "worker_memory": "4Gi",
-  "coordinator_cpu": "2",
-  "coordinator_memory": "4Gi",
-  "aws_instance_type": "m6i.xlarge",
-  "aws_s3_bucket": "your-existing-bucket"
+  "trino_version": "455",
+  "aws_instance_type": "t3.xlarge"
 }</textarea>
         <p id="json-error" class="json-error" role="alert"></p>
         <button id="create-button" type="button" onclick="createCluster()">Create AWS cluster</button>
@@ -53,7 +47,7 @@
   <section>
     <h2>Clusters</h2>
     <table>
-      <thead><tr><th>Name</th><th>Provider</th><th>Region</th><th>Status</th><th>Version</th><th>Workers</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Name</th><th>Provider</th><th>Region</th><th>Status</th><th>Version</th><th>Compute</th><th>Actions</th></tr></thead>
       <tbody hx-get="/fragments/clusters" hx-trigger="every 5s" hx-swap="innerHTML">
         {% include "cluster_rows.html" %}
       </tbody>

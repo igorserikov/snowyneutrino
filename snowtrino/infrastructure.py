@@ -3,9 +3,11 @@ import ipaddress
 import os
 import shutil
 import subprocess
-import tempfile
 import time
 from pathlib import Path
+
+import boto3
+from botocore.exceptions import ClientError
 
 from snowtrino.config import settings
 from snowtrino.models import Cluster
@@ -109,7 +111,7 @@ class LocalTerraformProvider:
 
 
 class AwsTerraformProvider:
-    """Creates an isolated EKS cluster and Trino Helm release for one SnowTrino cluster."""
+    """Runs the same Trino Docker image on one EC2 instance per AWS cluster."""
 
     def __init__(self, adapter: "TerraformAdapter | None" = None) -> None:
         self.adapter = adapter or TerraformAdapter()
@@ -131,7 +133,7 @@ class AwsTerraformProvider:
         if not values:
             raise RuntimeError(
                 "Set AWS_ALLOWED_CIDRS to the trusted public IPv4 CIDRs that may access the "
-                "EKS API and Trino endpoint (for example, your office IP with /32)."
+                "Trino endpoint (for example, your office IP with /32)."
             )
         networks = []
         for value in values:
@@ -144,28 +146,55 @@ class AwsTerraformProvider:
             networks.append(str(network))
         return networks
 
-    def _variables(self, cluster: Cluster, worker_count: int | None = None) -> dict[str, str]:
+    def _ensure_warehouse_bucket(self, cluster: Cluster) -> None:
+        if not cluster.aws_s3_bucket:
+            cluster.aws_s3_bucket = f"snowtrino-{cluster.id.replace('-', '')[:24]}"
+
+        client = boto3.client("s3", region_name=cluster.region)
+        try:
+            client.create_bucket(
+                Bucket=cluster.aws_s3_bucket,
+                **({} if cluster.region == "us-east-1" else {
+                    "CreateBucketConfiguration": {"LocationConstraint": cluster.region}
+                }),
+            )
+        except ClientError as exc:
+            error_code = exc.response.get("Error", {}).get("Code")
+            if error_code != "BucketAlreadyOwnedByYou":
+                raise RuntimeError(
+                    f"Could not create S3 warehouse bucket {cluster.aws_s3_bucket}: {exc}"
+                ) from exc
+
+        client.put_public_access_block(
+            Bucket=cluster.aws_s3_bucket,
+            PublicAccessBlockConfiguration={
+                "BlockPublicAcls": True,
+                "IgnorePublicAcls": True,
+                "BlockPublicPolicy": True,
+                "RestrictPublicBuckets": True,
+            },
+        )
+        client.put_bucket_encryption(
+            Bucket=cluster.aws_s3_bucket,
+            ServerSideEncryptionConfiguration={
+                "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]
+            },
+        )
+
+    def _variables(self, cluster: Cluster) -> dict[str, str]:
         allowed = json.dumps(self._allowed_cidrs(), separators=(",", ":"))
         return {
             "cluster_name": json.dumps(cluster.name),
             "region": json.dumps(cluster.region),
-            "eks_version": json.dumps(settings.aws_eks_version),
-            "trino_chart_version": json.dumps(settings.aws_trino_chart_version),
             "trino_version": json.dumps(cluster.trino_version),
-            "worker_count": str(worker_count if worker_count is not None else cluster.worker_count),
-            "worker_cpu": json.dumps(cluster.worker_cpu),
-            "worker_memory": json.dumps(cluster.worker_memory),
-            "coordinator_cpu": json.dumps(cluster.coordinator_cpu),
-            "coordinator_memory": json.dumps(cluster.coordinator_memory),
             "instance_type": json.dumps(cluster.aws_instance_type),
             "aws_s3_bucket": json.dumps(cluster.aws_s3_bucket),
             "allowed_cidrs": allowed,
         }
 
-    def _run(self, action: str, cluster: Cluster, worker_count: int | None = None,
-             *, refresh_variables: bool = True) -> None:
+    def _run(self, action: str, cluster: Cluster, *, refresh_variables: bool = True) -> None:
         self._ensure_workspace(cluster)
-        variables = self._variables(cluster, worker_count) if refresh_variables else None
+        variables = self._variables(cluster) if refresh_variables else None
         if variables is not None:
             tfvars = {key: json.loads(value) for key, value in variables.items()}
             (self.workdir / "terraform.tfvars.json").write_text(
@@ -180,10 +209,11 @@ class AwsTerraformProvider:
             raise
         self.logs.append(f"terraform {action}:\n{output[-20000:]}\n")
 
-    def _apply(self, cluster: Cluster, worker_count: int | None = None) -> str:
-        self._run("init", cluster, worker_count)
-        self._run("plan", cluster, worker_count)
-        self._run("apply", cluster, worker_count)
+    def _apply(self, cluster: Cluster) -> str:
+        self._ensure_warehouse_bucket(cluster)
+        self._run("init", cluster)
+        self._run("plan", cluster)
+        self._run("apply", cluster)
         cluster.terraform_state_ref = str(self.workdir / "terraform.tfstate")
         deadline = time.monotonic() + settings.terraform_timeout_seconds
         last_error: Exception | None = None
@@ -211,9 +241,7 @@ class AwsTerraformProvider:
         raise UnsupportedProviderError("Stopping an AWS cluster is not implemented; delete it to remove AWS resources")
 
     def scale(self, cluster: Cluster, worker_count: int) -> None:
-        self._run("init", cluster, worker_count)
-        self._run("plan", cluster, worker_count)
-        self._run("apply", cluster, worker_count)
+        raise UnsupportedProviderError("Scaling a single EC2 Trino instance is not supported")
 
     def destroy(self, cluster: Cluster) -> None:
         self._ensure_workspace(cluster)
@@ -263,34 +291,6 @@ class TerraformAdapter:
         if result.returncode:
             raise RuntimeError(f"Terraform output {name} failed: {output}")
         return result.stdout.strip()
-
-
-class HelmAdapter:
-    """Install or update a Trino chart using a generated, per-invocation values file."""
-
-    def __init__(self, binary: str = "helm", timeout_seconds: int = 900) -> None:
-        self.binary = binary
-        self.timeout_seconds = timeout_seconds
-
-    def upgrade(self, *, release: str, chart: str, namespace: str, values: dict[str, object],
-                kube_context: str | None = None) -> str:
-        # Values are written as JSON, which Helm accepts as YAML, avoiding shell interpolation.
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8", delete=False) as f:
-            json.dump(values, f)
-            values_path = Path(f.name)
-        args = [self.binary, "upgrade", "--install", release, chart, "--namespace", namespace,
-                "--create-namespace", "--wait", "--values", str(values_path)]
-        if kube_context:
-            args.extend(["--kube-context", kube_context])
-        try:
-            result = subprocess.run(args, capture_output=True, text=True, timeout=self.timeout_seconds,
-                                    check=False)
-            output = (result.stdout + result.stderr)[-20000:]
-            if result.returncode:
-                raise RuntimeError(f"Helm upgrade failed: {output}")
-            return output
-        finally:
-            values_path.unlink(missing_ok=True)
 
 
 def provider_for(provider: str):
