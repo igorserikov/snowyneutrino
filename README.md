@@ -11,7 +11,7 @@ Copy-Item .env.example .env
 docker compose up --build --remove-orphans
 ```
 
-Open http://localhost:8000. PostgreSQL stores clusters, operations, query history, and Iceberg catalog metadata. On startup, the app creates one default `local-cluster` and starts its operation worker automatically. In mock mode, it connects that cluster to the Compose Trino service. Mock lifecycle actions update the app's cluster state; the shared Trino and RustFS services stay running until Docker Compose stops them. The UI can also queue AWS cluster provisioning when AWS credentials and `AWS_ALLOWED_CIDRS` are configured.
+Open http://localhost:8000. PostgreSQL stores clusters, operations, query history, and Hive Metastore metadata. On startup, the app creates one default `local-cluster` and starts its operation worker automatically. In mock mode, it connects that cluster to the Compose Trino service. Mock lifecycle actions update the app's cluster state; the shared Trino and RustFS services stay running until Docker Compose stops them. The UI can also queue AWS cluster provisioning when AWS credentials and `AWS_ALLOWED_CIDRS` are configured.
 
 The mock Trino image includes the read-only TPC-H sample catalog and a writable Iceberg catalog backed by RustFS, an S3-compatible object store. For example, open the cluster's SQL page and run:
 
@@ -28,22 +28,15 @@ INSERT INTO iceberg.demo.events VALUES (1, 'stored in RustFS');
 SELECT * FROM iceberg.demo.events;
 ```
 
-Run each statement separately. If upgrading an existing mock setup from JDBC catalog schema `V0`, the catalog configuration now uses `V1` and Trino migrates the metadata database on startup. Recreate Trino with:
-
-```powershell
-docker compose -f docker-compose.mock.yml up -d --force-recreate trino
-```
-
-After it starts, retry only the statement that failed; the schema and table may already have been created.
+Run each statement separately. Iceberg and Hive use the same Hive Metastore, whose metadata is stored in the Compose PostgreSQL database. Existing tables recorded only in the previous JDBC Iceberg catalog are not automatically migrated to the Hive Metastore.
 
 The RustFS console is available at http://localhost:9001 with the local demo credentials `minioadmin` / `minioadmin`.
 
-The mock Trino also exposes the Compose PostgreSQL database as the `postgres` catalog. For example, list schemas and inspect the Iceberg JDBC catalog metadata:
+The mock Trino also exposes the Compose PostgreSQL database as the `postgres` catalog. For example, list its schemas and tables:
 
 ```sql
 SHOW SCHEMAS FROM postgres;
 SHOW TABLES FROM postgres.public;
-SELECT * FROM postgres.public.iceberg_tables;
 ```
 
 The `hive` catalog uses an Apache Hive Metastore and stores Hive table data in RustFS. The mock catalog enables writes to non-managed (external) Hive tables, which lets the example `INSERT` work with Hive 4's metastore. Create and query a Hive table with:
@@ -55,7 +48,7 @@ INSERT INTO hive.demo.events VALUES (1, 'stored in RustFS');
 SELECT * FROM hive.demo.events;
 ```
 
-Run these statements one at a time. The metastore database is persisted in the `hive_metastore_data` Compose volume.
+Run these statements one at a time. Hive Metastore metadata is persisted in the `postgres_data` Compose volume; Iceberg and Hive table data is stored in RustFS.
 
 ### Snowflake-style stage commands
 
@@ -87,21 +80,21 @@ For the host-run API used with `docker-compose.mock.yml`, set `STAGE_S3_ENDPOINT
 
 ## Run locally with mock Trino
 
-To run the mock Trino, RustFS, and their Iceberg catalog database in Docker while running the SnowTrino API from the host, use the standalone Compose file. Trino is published at `http://localhost:8080`, RustFS's S3 API at `http://localhost:9000`, and the RustFS console at `http://localhost:9001`:
+Use this setup to run Trino, RustFS, Hive Metastore, and PostgreSQL in Docker while running the SnowTrino API from the host. The Compose build creates a Hive image with the PostgreSQL JDBC driver; on first start, Hive initializes its metastore schema in the Compose PostgreSQL database. Copy the host-run mock settings and start the services:
 
 ```powershell
 Copy-Item .env.mock.example .env
-docker compose -f docker-compose.mock.yml up -d
+docker compose -f docker-compose.mock.yml up --build -d --remove-orphans
 alembic upgrade head
 ```
 
-Then start the API; it starts the worker automatically:
+Then start the API; it starts the operation worker automatically:
 
 ```powershell
 uvicorn snowtrino.main:app --reload
 ```
 
-Stop the mock Trino service with `docker compose -f docker-compose.mock.yml down`.
+Trino is available at `http://localhost:8080`, RustFS's S3 API at `http://localhost:9000`, and the RustFS console at `http://localhost:9001` (demo credentials: `minioadmin` / `minioadmin`). Stop the mock services with `docker compose -f docker-compose.mock.yml down`. This preserves named volumes; add `-v` only when you want to delete the local PostgreSQL and RustFS data.
 
 ## Run locally with Terraform-managed Trino
 

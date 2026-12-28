@@ -1,0 +1,210 @@
+# Лабораторная работа: mock-окружение SnowTrino и Trino
+
+## Цель
+
+В этой работе вы познакомитесь с mock-инфраструктурой SnowTrino, каталогами Trino и коннекторами `tpch`, `postgresql`, `hive` и `iceberg`. Вы научитесь смотреть доступные каталоги и схемы, читать данные и создавать тестовые таблицы в Hive и Iceberg.
+
+## 1. Запуск mock-окружения
+
+Есть два способа запустить mock.
+
+### Весь проект в Docker Compose
+
+Из корня проекта выполните в PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+docker compose up --build --remove-orphans
+```
+
+Compose соберёт образ Hive Metastore с PostgreSQL JDBC-драйвером, запустит PostgreSQL, RustFS, Hive Metastore, Trino и веб-приложение. Hive при первом запуске инициализирует схему metastore в PostgreSQL. Откройте приложение на http://localhost:8000.
+
+### Инфраструктура в Docker, API на компьютере
+
+Если API запускается локально из активированного `.venv`, используйте отдельный Compose-файл:
+
+```powershell
+Copy-Item .env.mock.example .env
+docker compose -f docker-compose.mock.yml up --build -d --remove-orphans
+alembic upgrade head
+uvicorn snowtrino.main:app --reload
+```
+
+В этом режиме Trino доступен на http://localhost:8080, S3 API RustFS — на http://localhost:9000, консоль RustFS — на http://localhost:9001. Для входа в консоль используются demo-учётные данные `minioadmin` / `minioadmin`.
+
+Не запускайте одновременно оба варианта: они используют одни и те же локальные порты. Проверить состояние контейнеров и посмотреть логи можно так:
+
+```powershell
+docker compose ps
+docker compose logs -f trino hive-metastore
+```
+
+Для локального варианта добавьте к командам `-f docker-compose.mock.yml` после `docker compose`.
+
+## 2. Как устроено окружение
+
+Trino — SQL-движок. Сам по себе он не хранит таблицы: он получает метаданные и файлы через коннекторы. Конфигурация каждого каталога находится в `trino/mock-catalog/`.
+
+| Каталог | Коннектор | Для чего нужен |
+| --- | --- | --- |
+| `tpch` | `tpch` | Синтетические демонстрационные данные TPC-H, только для чтения |
+| `postgres` | `postgresql` | Просмотр базы `snowtrino` в общем контейнере PostgreSQL |
+| `hive` | `hive` | Hive-таблицы и доступ к Apache Hive Metastore |
+| `iceberg` | `iceberg` | Iceberg-таблицы через тот же Hive Metastore |
+
+Hive Metastore хранит сведения о схемах и таблицах в PostgreSQL. Файлы таблиц Hive и Iceberg находятся в RustFS — S3-совместимом object store. Каталоги `hive` и `iceberg` используют один metastore, поэтому для лабораторных примеров мы используем отдельные схемы `lab_hive` и `lab_iceberg`.
+
+Коннектор `tpch` генерирует тестовые данные. Коннекторы `hive` и `iceberg` читают и записывают табличные данные в object store. Коннектор `postgresql` читает и, в зависимости от операции, может изменять саму базу PostgreSQL. В этой работе используйте его только для просмотра.
+
+## 3. Найти каталоги и схемы
+
+В SQL-странице кластера SnowTrino выполните запросы по одному. Это команды Trino:
+
+```sql
+SHOW CATALOGS;
+```
+
+Список схем и таблиц TPC-H:
+
+```sql
+SHOW SCHEMAS FROM tpch;
+SHOW TABLES FROM tpch.tiny;
+```
+
+Узнайте колонки таблицы и прочитайте несколько строк:
+
+```sql
+DESCRIBE tpch.tiny.nation;
+SELECT nationkey, name, regionkey FROM tpch.tiny.nation LIMIT 10;
+```
+
+В Trino полное имя таблицы обычно записывается как `каталог.схема.таблица`. Например, `tpch.tiny.nation` означает таблицу `nation` в схеме `tiny` каталога `tpch`.
+
+Посмотреть базы, доступные через PostgreSQL-коннектор:
+
+```sql
+SHOW SCHEMAS FROM postgres;
+SHOW TABLES FROM postgres.public;
+```
+
+В этой базе SnowTrino и Hive Metastore используют одну PostgreSQL-базу `snowtrino`, поэтому там могут быть таблицы приложения и служебные таблицы metastore. Не удаляйте и не изменяйте их в рамках этой лабораторной.
+
+## 4. Создать и прочитать Iceberg-таблицу
+
+Создайте схему в Iceberg-каталоге. Location задаёт путь в RustFS:
+
+```sql
+CREATE SCHEMA iceberg.lab_iceberg
+WITH (location = 's3://warehouse/iceberg/lab_iceberg/');
+```
+
+Создайте таблицу в формате Parquet и добавьте несколько строк:
+
+```sql
+CREATE TABLE iceberg.lab_iceberg.events (
+    id bigint,
+    message varchar
+)
+WITH (format = 'PARQUET');
+```
+
+```sql
+INSERT INTO iceberg.lab_iceberg.events VALUES
+    (1, 'first Iceberg row'),
+    (2, 'second Iceberg row');
+```
+
+Прочитайте данные и проверьте определение таблицы:
+
+```sql
+SELECT * FROM iceberg.lab_iceberg.events ORDER BY id;
+SHOW CREATE TABLE iceberg.lab_iceberg.events;
+```
+
+Iceberg хранит состояние таблицы в метаданных и файлах таблицы в object store, а Hive Metastore предоставляет Trino сведения о таблице.
+
+## 5. Создать Hive-таблицу
+
+Создайте отдельную схему и таблицу через Hive-коннектор:
+
+```sql
+CREATE SCHEMA hive.lab_hive
+WITH (location = 's3://warehouse/hive/lab_hive/');
+```
+
+```sql
+CREATE TABLE hive.lab_hive.events (
+    id bigint,
+    message varchar
+)
+WITH (format = 'PARQUET');
+```
+
+```sql
+INSERT INTO hive.lab_hive.events VALUES
+    (101, 'first Hive row'),
+    (102, 'second Hive row');
+```
+
+```sql
+SELECT * FROM hive.lab_hive.events ORDER BY id;
+SHOW CREATE TABLE hive.lab_hive.events;
+```
+
+И Hive, и Iceberg используют PostgreSQL только для метаданных Hive Metastore. Данные таблиц лежат в RustFS. В этой mock-конфигурации разрешена запись во внешние Hive-таблицы.
+
+## 6. Загрузить файл через stage и `COPY INTO`
+
+Команды `CREATE STAGE`, `SHOW STAGES`, `LIST` и `COPY INTO` реализованы SQL-слоем SnowTrino. Это расширение приложения, а не стандартные команды Trino. Выполняйте их в SQL-странице SnowTrino; они не предназначены для Trino CLI или произвольного клиента Trino.
+
+Создайте CSV-файл без строки заголовка:
+
+```csv
+201,loaded from a file
+202,another file row
+```
+
+Через консоль RustFS загрузите файл `events.csv` в bucket `warehouse` в папку `incoming/`. Создайте stage и проверьте список объектов:
+
+```sql
+CREATE STAGE incoming URL = 's3://warehouse/incoming/';
+SHOW STAGES;
+DESC STAGE incoming;
+LIST @incoming;
+```
+
+Загрузите файл в ранее созданную Hive-таблицу:
+
+```sql
+COPY INTO hive.lab_hive.events
+FROM @incoming
+FILES = ('events.csv')
+FILE_FORMAT = (TYPE = CSV);
+```
+
+Проверьте строки:
+
+```sql
+SELECT * FROM hive.lab_hive.events ORDER BY id;
+```
+
+Для `COPY INTO` доступны форматы CSV, JSON, Parquet и ORC; можно использовать `FILES` или `PATTERN`. CSV-заголовки не пропускаются, поэтому файл выше намеренно без заголовка. Колонки файла должны соответствовать колонкам целевой таблицы по порядку и типам. Уже загруженный файл обычно пропускается при повторном запуске, пока не изменятся его ETag или время модификации.
+
+## 7. Очистить лабораторные таблицы
+
+Следующие команды удаляют созданные таблицы и schema в object store. Выполняйте их только если хотите убрать результаты лабораторной:
+
+```sql
+DROP TABLE IF EXISTS iceberg.lab_iceberg.events;
+DROP SCHEMA IF EXISTS iceberg.lab_iceberg CASCADE;
+DROP TABLE IF EXISTS hive.lab_hive.events;
+DROP SCHEMA IF EXISTS hive.lab_hive CASCADE;
+```
+
+Остановить mock-контейнеры без удаления данных:
+
+```powershell
+docker compose -f docker-compose.mock.yml down
+```
+
+Именованные volumes сохраняют PostgreSQL и RustFS после остановки. `docker compose down -v` удаляет эти локальные volumes вместе с данными.

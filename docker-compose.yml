@@ -18,19 +18,8 @@ services:
       - ./trino/mock-catalog:/etc/trino/catalog:ro
     depends_on:
       db: {condition: service_healthy}
-      iceberg-catalog-init: {condition: service_completed_successfully}
       object-store-init: {condition: service_completed_successfully}
       hive-metastore: {condition: service_healthy}
-  iceberg-catalog-init:
-    image: postgres:16.8
-    entrypoint: ["psql"]
-    command: ["-h", "db", "-U", "snowtrino", "-d", "snowtrino", "-v", "ON_ERROR_STOP=1", "-f", "/init.sql"]
-    environment:
-      PGPASSWORD: snowtrino
-    volumes:
-      - ./trino/init/iceberg-catalog.sql:/init.sql:ro
-    depends_on:
-      db: {condition: service_healthy}
   rustfs:
     image: rustfs/rustfs:latest
     command: ["/data"]
@@ -63,27 +52,21 @@ services:
     depends_on:
       rustfs:
         condition: service_healthy
-  hive-metastore-data-init:
-    image: apache/hive:4.0.0
-    user: root
-    entrypoint: ["/bin/sh", "-c"]
-    command: ["chown -R hive:hive /data"]
-    volumes:
-      - hive_metastore_data:/data
   hive-metastore:
-    image: apache/hive:4.0.0
+    build:
+      context: ./trino/hive-metastore
     environment:
       SERVICE_NAME: metastore
-      DB_DRIVER: derby
+      DB_DRIVER: postgres
       HIVE_CUSTOM_CONF_DIR: /hive_custom_conf
-      HADOOP_CLASSPATH: /opt/hadoop/share/hadoop/tools/lib/*
+      HADOOP_CLASSPATH: /opt/hadoop/share/hadoop/tools/lib/*:/opt/hive/lib/postgres.jar
+      HIVE_AUX_JARS_PATH: /opt/hive/auxlib
     volumes:
-      - hive_metastore_data:/opt/hive/data/warehouse
       - ./trino/hive-metastore/hive-site.xml:/hive_custom_conf/hive-site.xml:ro
       - ./trino/hive-metastore/core-site.xml:/hive_custom_conf/core-site.xml:ro
     depends_on:
-      hive-metastore-data-init:
-        condition: service_completed_successfully
+      db:
+        condition: service_healthy
       object-store-init:
         condition: service_completed_successfully
     healthcheck:
@@ -111,5 +94,4 @@ services:
 volumes:
   postgres_data:
   rustfs_data:
-  hive_metastore_data:
   terraform_data:
