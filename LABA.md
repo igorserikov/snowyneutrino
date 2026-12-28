@@ -190,7 +190,53 @@ SELECT * FROM hive.lab_hive.events ORDER BY id;
 
 Для `COPY INTO` доступны форматы CSV, JSON, Parquet и ORC; можно использовать `FILES` или `PATTERN`. CSV-заголовки не пропускаются, поэтому файл выше намеренно без заголовка. Колонки файла должны соответствовать колонкам целевой таблицы по порядку и типам. Уже загруженный файл обычно пропускается при повторном запуске, пока не изменятся его ETag или время модификации.
 
-## 7. Очистить лабораторные таблицы
+## 7. Исследуем Hive Metastore
+
+Hive Metastore хранит описание схем, таблиц и расположение файлов, но не сами строки таблиц. В mock-проекте его служебные таблицы находятся в PostgreSQL-базе `snowtrino` и доступны через Trino-каталог `postgres`.
+
+### 7.1 Найти служебные таблицы metastore
+
+Посмотрите таблицы PostgreSQL-схемы `public`:
+
+```sql
+SHOW TABLES FROM postgres.public;
+```
+
+В списке должны быть, среди прочих, `dbs`, `tbls`, `sds`, `columns_v2` и `table_params`. Это служебные таблицы Hive Metastore. В конфигурации `postgres` включено сопоставление имён без учёта регистра, потому что Hive создаёт их в PostgreSQL с именами в верхнем регистре.
+
+Посмотрите колонки и несколько строк таблиц:
+
+```sql
+DESCRIBE postgres.public.dbs;
+SELECT * FROM postgres.public.dbs LIMIT 10;
+```
+
+### 7.2 Связать схему, таблицу и расположение файлов
+
+В `dbs` лежит список Hive-схем, в `tbls` — таблицы и ссылки на их storage descriptor, а в `sds` — location и описание физического хранения. Соедините эти сведения:
+
+```sql
+SELECT d.name AS schema_name,
+       t.tbl_name AS table_name,
+       t.tbl_type AS table_type,
+       s.location AS data_location
+FROM postgres.public.dbs d
+JOIN postgres.public.tbls t ON t.db_id = d.db_id
+LEFT JOIN postgres.public.sds s ON s.sd_id = t.sd_id
+WHERE d.name IN ('lab_hive', 'lab_iceberg')
+ORDER BY d.name, t.tbl_name;
+```
+
+В `data_location` будет путь к данным в RustFS, например внутри `s3://warehouse/hive/lab_hive/`. Это метаданные, а не содержимое таблицы. Для просмотра строк используйте соответствующий Trino-каталог:
+
+```sql
+SELECT * FROM hive.lab_hive.events ORDER BY id;
+SELECT * FROM iceberg.lab_iceberg.events ORDER BY id;
+```
+
+Чтобы посмотреть, как Trino видит системную таблицу и её колонки, используйте `SHOW TABLES FROM postgres.public` и `DESCRIBE postgres.public.dbs`. Не изменяйте и не удаляйте строки в `dbs`, `tbls`, `sds` и других служебных таблицах напрямую: создавайте и удаляйте таблицы через Trino.
+
+## 8. Очистить лабораторные таблицы
 
 Следующие команды удаляют созданные таблицы и schema в object store. Выполняйте их только если хотите убрать результаты лабораторной:
 
