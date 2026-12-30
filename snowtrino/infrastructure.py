@@ -215,21 +215,14 @@ class AwsTerraformProvider:
         self._run("plan", cluster)
         self._run("apply", cluster)
         cluster.terraform_state_ref = str(self.workdir / "terraform.tfstate")
-        deadline = time.monotonic() + settings.terraform_timeout_seconds
-        last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            try:
-                endpoint = self.adapter.output(self.workdir, "endpoint")
-                if endpoint:
-                    return wait_for_trino(
-                        endpoint if endpoint.startswith("http") else f"http://{endpoint}",
-                        min(settings.local_trino_startup_timeout_seconds, 60),
-                    )
-            except Exception as exc:
-                last_error = exc
-            time.sleep(5)
-        detail = f" Last error: {last_error}" if last_error else ""
-        raise RuntimeError(f"AWS Trino endpoint did not become ready before timeout.{detail}")
+        endpoint = self.adapter.output(self.workdir, "endpoint")
+        if not endpoint:
+            raise RuntimeError("Terraform did not return an AWS Trino endpoint")
+        endpoint = endpoint if endpoint.startswith("http") else f"http://{endpoint}"
+        return wait_for_trino(
+            endpoint,
+            min(settings.aws_trino_startup_timeout_seconds, settings.terraform_timeout_seconds),
+        )
 
     def apply(self, cluster: Cluster) -> str:
         return self._apply(cluster)

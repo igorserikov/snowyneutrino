@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     terraform_binary: str = "terraform"
     terraform_root: str = "terraform"
     terraform_timeout_seconds: int = 1800
+    aws_trino_startup_timeout_seconds: int = 600
     aws_allowed_cidrs: str = ""
     trino_connect_timeout_seconds: int = 10
     trino_query_timeout_seconds: int = 60

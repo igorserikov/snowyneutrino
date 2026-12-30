@@ -20,7 +20,7 @@
 
   <section>
     <h2>Create cluster</h2>
-    <p>The default local cluster is created automatically. New clusters use one AWS EC2 instance running the same Trino Docker image as the local deployment. Set <code>AWS_ALLOWED_CIDRS</code>; SnowTrino creates a private S3 warehouse bucket automatically.</p>
+    <p>The default local cluster is created automatically. AWS clusters use Terraform to create one EC2 instance with Docker and Trino, including TPC-H and Hive catalogs backed by AWS Glue. Set <code>AWS_ALLOWED_CIDRS</code>; SnowTrino also provisions a private S3 warehouse bucket for table data.</p>
 
     <div class="create-layout">
       <div class="json-editor-panel">

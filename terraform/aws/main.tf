@@ -73,7 +73,7 @@ resource "aws_vpc" "trino" {
   cidr_block           = "10.20.0.0/16"
   enable_dns_hostnames = true
   enable_dns_support   = true
-  tags = { Name = "${var.cluster_name}-vpc" }
+  tags                 = { Name = "${var.cluster_name}-vpc" }
 }
 
 resource "aws_internet_gateway" "trino" {
@@ -134,9 +134,9 @@ resource "aws_iam_role" "trino_ec2" {
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect = "Allow"
+      Effect    = "Allow"
       Principal = { Service = "ec2.amazonaws.com" }
-      Action = "sts:AssumeRole"
+      Action    = "sts:AssumeRole"
     }]
   })
 }
@@ -168,8 +168,8 @@ resource "aws_iam_role_policy" "trino_data_access" {
         ]
       },
       {
-        Effect = "Allow"
-        Action = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads"]
+        Effect   = "Allow"
+        Action   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads"]
         Resource = [data.aws_s3_bucket.warehouse.arn]
       },
       {
