@@ -8,14 +8,12 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from snowtrino.config import settings
 from snowtrino.db import SessionLocal
 from snowtrino.models import Cluster, ClusterStatus, Operation, QueryRecord
 from snowtrino.query import encode_result, execute
-from snowtrino.schemas import ClusterCreate, QueryRequest, ScaleRequest
+from snowtrino.schemas import QueryRequest
 from snowtrino.sql_layer import SqlLayerError, execute_custom_sql
 from snowtrino.worker import run as run_worker
 
@@ -66,7 +64,7 @@ def ensure_default_local_cluster() -> None:
             db.commit()
             return
 
-        # Existing installations used an AWS provider label for the mock/local cluster.
+        # Older local installs used AWS as the default provider label.
         cluster.provider = "LOCAL"
         cluster.region = "local"
         if cluster.status == ClusterStatus.failed:
@@ -90,14 +88,6 @@ def get_db():
         db.close()
 
 
-def operation(db: Session, cluster: Cluster, kind: str, payload: dict | None = None) -> Operation:
-    op = Operation(cluster_id=cluster.id, kind=kind, payload=json.dumps(payload or {}))
-    db.add(op)
-    db.commit()
-    db.refresh(op)
-    return op
-
-
 @app.get("/healthz")
 def healthz():
     return {"status": "ok"}
@@ -105,42 +95,29 @@ def healthz():
 
 @app.get("/api/v1/clusters")
 def list_clusters(db: Session = Depends(get_db)):
-    return db.scalars(select(Cluster).where(Cluster.status != ClusterStatus.deleted).order_by(Cluster.created_at.desc())).all()
-
-
-@app.post("/api/v1/clusters", status_code=status.HTTP_202_ACCEPTED)
-def create_cluster(body: ClusterCreate, db: Session = Depends(get_db)):
-    cluster = Cluster(**body.model_dump(), status=ClusterStatus.pending)
-    db.add(cluster)
-    try:
-        db.flush()
-        op = Operation(cluster_id=cluster.id, kind="create", payload="{}")
-        db.add(op)
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(409, "A cluster with this name already exists") from exc
-    return {"cluster_id": cluster.id, "operation_id": op.id, "status": op.status}
+    return db.scalars(select(Cluster).where(
+        Cluster.mock_slot == "local", Cluster.status != ClusterStatus.deleted
+    ).order_by(Cluster.created_at.desc())).all()
 
 
 @app.get("/api/v1/clusters/{cluster_id}")
 def get_cluster(cluster_id: str, db: Session = Depends(get_db)):
     cluster = db.get(Cluster, cluster_id)
-    if not cluster or cluster.status == ClusterStatus.deleted:
+    if not cluster or cluster.mock_slot != "local" or cluster.status == ClusterStatus.deleted:
         raise HTTPException(404, "Cluster not found")
     return cluster
 
 
 def enqueue_state(cluster_id: str, kind: str, expected: set[str], new_status: str,
-                  db: Session, payload: dict | None = None):
+                  db: Session):
     cluster = db.get(Cluster, cluster_id)
-    if not cluster or cluster.status == ClusterStatus.deleted:
+    if not cluster or cluster.mock_slot != "local" or cluster.status == ClusterStatus.deleted:
         raise HTTPException(404, "Cluster not found")
     if cluster.status not in expected:
         raise HTTPException(409, f"Cannot {kind} cluster while it is {cluster.status}")
     cluster.status = new_status
     cluster.last_error = None
-    op = Operation(cluster_id=cluster.id, kind=kind, payload=json.dumps(payload or {}))
+    op = Operation(cluster_id=cluster.id, kind=kind, payload="{}")
     db.add(op)
     db.commit()
     return {"cluster_id": cluster.id, "operation_id": op.id, "status": op.status}
@@ -153,31 +130,13 @@ def start_cluster(cluster_id: str, db: Session = Depends(get_db)):
 
 @app.post("/api/v1/clusters/{cluster_id}/stop", status_code=202)
 def stop_cluster(cluster_id: str, db: Session = Depends(get_db)):
-    cluster = db.get(Cluster, cluster_id)
-    if cluster and cluster.provider == "AWS":
-        raise HTTPException(409, "Stopping AWS clusters is not implemented; delete the cluster to remove its resources")
     return enqueue_state(cluster_id, "stop", {"running"}, "stopping", db)
-
-
-@app.post("/api/v1/clusters/{cluster_id}/scale", status_code=202)
-def scale_cluster(cluster_id: str, body: ScaleRequest, db: Session = Depends(get_db)):
-    return enqueue_state(cluster_id, "scale", {"running"}, "updating", db, body.model_dump())
-
-
-@app.delete("/api/v1/clusters/{cluster_id}", status_code=202)
-def delete_cluster(cluster_id: str, db: Session = Depends(get_db)):
-    cluster = db.get(Cluster, cluster_id)
-    if cluster and cluster.mock_slot == "local":
-        raise HTTPException(409, "The default local cluster cannot be deleted")
-    return enqueue_state(cluster_id, "delete",
-                         {"pending", "provisioning", "starting", "running", "updating", "stopped", "failed"},
-                         "deleting", db)
 
 
 @app.get("/api/v1/clusters/{cluster_id}/health")
 def cluster_health(cluster_id: str, db: Session = Depends(get_db)):
     cluster = db.get(Cluster, cluster_id)
-    if not cluster or cluster.status == ClusterStatus.deleted:
+    if not cluster or cluster.mock_slot != "local" or cluster.status == ClusterStatus.deleted:
         raise HTTPException(404, "Cluster not found")
     return {"cluster_id": cluster.id, "status": cluster.status,
             "ready": cluster.status == "running" and bool(cluster.endpoint)}
@@ -186,7 +145,7 @@ def cluster_health(cluster_id: str, db: Session = Depends(get_db)):
 @app.post("/api/v1/clusters/{cluster_id}/queries")
 def run_query(cluster_id: str, body: QueryRequest, db: Session = Depends(get_db)):
     cluster = db.get(Cluster, cluster_id)
-    if not cluster or cluster.status == ClusterStatus.deleted:
+    if not cluster or cluster.mock_slot != "local" or cluster.status == ClusterStatus.deleted:
         raise HTTPException(404, "Cluster not found")
     if cluster.status != "running" or not cluster.endpoint:
         raise HTTPException(409, "Cluster is not ready to accept queries")
@@ -224,7 +183,8 @@ def run_query(cluster_id: str, body: QueryRequest, db: Session = Depends(get_db)
 
 @app.get("/api/v1/clusters/{cluster_id}/queries")
 def query_history(cluster_id: str, db: Session = Depends(get_db)):
-    if not db.get(Cluster, cluster_id):
+    cluster = db.get(Cluster, cluster_id)
+    if not cluster or cluster.mock_slot != "local":
         raise HTTPException(404, "Cluster not found")
     return db.scalars(select(QueryRecord).where(QueryRecord.cluster_id == cluster_id)
                       .order_by(QueryRecord.created_at.desc()).limit(100)).all()
@@ -248,20 +208,21 @@ def operation_logs(operation_id: str, db: Session = Depends(get_db)):
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, db: Session = Depends(get_db)):
-    clusters = db.scalars(select(Cluster).where(Cluster.status != ClusterStatus.deleted)
+    clusters = db.scalars(select(Cluster).where(Cluster.mock_slot == "local",
+                                               Cluster.status != ClusterStatus.deleted)
                           .order_by(Cluster.created_at.desc())).all()
     operations = db.scalars(select(Operation).order_by(Operation.created_at.desc()).limit(10)).all()
     counts = {"total": len(clusters), "running": sum(c.status == "running" for c in clusters),
               "stopped": sum(c.status == "stopped" for c in clusters),
               "failed": sum(c.status == "failed" for c in clusters)}
     return templates.TemplateResponse(request, "dashboard.html", {"clusters": clusters,
-                                        "operations": operations, "counts": counts,
-                                        "infrastructure_mode": settings.infrastructure_mode})
+                                        "operations": operations, "counts": counts})
 
 
 @app.get("/fragments/clusters", response_class=HTMLResponse)
 def cluster_rows(request: Request, db: Session = Depends(get_db)):
-    clusters = db.scalars(select(Cluster).where(Cluster.status != ClusterStatus.deleted)
+    clusters = db.scalars(select(Cluster).where(Cluster.mock_slot == "local",
+                                               Cluster.status != ClusterStatus.deleted)
                           .order_by(Cluster.created_at.desc())).all()
     return templates.TemplateResponse(request, "cluster_rows.html", {"clusters": clusters})
 
@@ -269,7 +230,7 @@ def cluster_rows(request: Request, db: Session = Depends(get_db)):
 @app.get("/clusters/{cluster_id}", response_class=HTMLResponse)
 def cluster_page(request: Request, cluster_id: str, db: Session = Depends(get_db)):
     cluster = db.get(Cluster, cluster_id)
-    if not cluster or cluster.status == "deleted":
+    if not cluster or cluster.mock_slot != "local" or cluster.status == "deleted":
         raise HTTPException(404, "Cluster not found")
     queries = db.scalars(select(QueryRecord).where(QueryRecord.cluster_id == cluster_id)
                          .order_by(QueryRecord.created_at.desc()).limit(20)).all()

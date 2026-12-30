@@ -1,18 +1,4 @@
-from typing import Literal
-
 from pydantic import BaseModel, Field, field_validator
-
-
-class ClusterCreate(BaseModel):
-    name: str = Field(pattern=r"^[a-z][a-z0-9-]{1,62}$")
-    provider: Literal["AWS"] = "AWS"
-    region: str = Field(default="us-east-1", min_length=2, max_length=64)
-    trino_version: str = Field(default="455", pattern=r"^[0-9]+(?:\.[0-9]+)*$")
-    aws_instance_type: str = Field(default="t3.xlarge", pattern=r"^[a-z0-9]+[a-z0-9.]+$")
-
-
-class ScaleRequest(BaseModel):
-    worker_count: int = Field(ge=1, le=100)
 
 
 class QueryRequest(BaseModel):

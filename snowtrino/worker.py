@@ -1,5 +1,4 @@
 """Durable database-backed operation worker."""
-import json
 import logging
 from datetime import datetime, timezone
 from threading import Event
@@ -7,7 +6,7 @@ from threading import Event
 from sqlalchemy import select
 
 from snowtrino.db import SessionLocal
-from snowtrino.infrastructure import UnsupportedProviderError, provider_for
+from snowtrino.infrastructure import provider_for
 from snowtrino.models import Cluster, Operation
 
 logger = logging.getLogger(__name__)
@@ -42,10 +41,9 @@ def process(operation_id: str):
         try:
             provider = provider_for(cluster.provider)
             op.logs += f"[{datetime.now(timezone.utc).isoformat()}] {op.kind} started\n"
-            payload = json.loads(op.payload or "{}")
             if op.kind == "create":
                 cluster.status = "provisioning"
-                op.logs += f"Provisioning {cluster.provider} Trino infrastructure.\n"
+                op.logs += "Connecting to the local Docker Compose Trino service.\n"
                 db.commit()
                 cluster.status = "starting"
                 cluster.endpoint = provider.apply(cluster)
@@ -57,22 +55,11 @@ def process(operation_id: str):
             elif op.kind == "stop":
                 provider.stop(cluster)
                 cluster.status = "stopped"
-            elif op.kind == "scale":
-                count = int(payload["worker_count"])
-                provider.scale(cluster, count)
-                cluster.worker_count = count
-                cluster.status = "running"
-            elif op.kind == "delete":
-                provider.destroy(cluster)
-                cluster.status = "deleted"
-                cluster.endpoint = None
-                cluster.mock_slot = None
+            else:
+                raise RuntimeError(f"Unsupported operation: {op.kind}")
             op.status = "succeeded"
         except Exception as exc:
-            if op.kind == "scale" and isinstance(exc, UnsupportedProviderError) and cluster.endpoint:
-                cluster.status = "running"
-            else:
-                cluster.status = "failed"
+            cluster.status = "failed"
             cluster.last_error = str(exc)[:2000]
             op.status = "failed"
             op.error = str(exc)[:2000]
