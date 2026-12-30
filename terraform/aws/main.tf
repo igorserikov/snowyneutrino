@@ -66,6 +66,10 @@ locals {
     region = var.region
     bucket = var.aws_s3_bucket
   }))
+  iceberg_catalog = base64encode(templatefile("${path.module}/templates/iceberg.properties.tftpl", {
+    region = var.region
+    bucket = var.aws_s3_bucket
+  }))
   tpch_catalog = base64encode(file("${path.module}/templates/tpch.properties"))
 }
 
@@ -204,9 +208,10 @@ resource "aws_instance" "trino" {
   iam_instance_profile        = aws_iam_instance_profile.trino.name
   associate_public_ip_address = true
   user_data = templatefile("${path.module}/templates/bootstrap.sh.tftpl", {
-    trino_version = var.trino_version
-    hive_catalog  = local.hive_catalog
-    tpch_catalog  = local.tpch_catalog
+    trino_version   = var.trino_version
+    hive_catalog    = local.hive_catalog
+    iceberg_catalog = local.iceberg_catalog
+    tpch_catalog    = local.tpch_catalog
   })
   user_data_replace_on_change = true
 

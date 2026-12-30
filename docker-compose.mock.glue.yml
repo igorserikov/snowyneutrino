@@ -1,0 +1,10 @@
+services:
+  trino:
+    environment:
+      AWS_PROFILE: ${AWS_PROFILE:-default}
+      AWS_REGION: ${AWS_REGION:-eu-north-1}
+      AWS_DEFAULT_REGION: ${AWS_REGION:-eu-north-1}
+      AWS_CONFIG_FILE: /home/trino/.aws/config
+      AWS_CREDENTIAL_PROFILES_FILE: /home/trino/.aws/credentials
+    volumes:
+      - ${AWS_CONFIG_DIR:?Set AWS_CONFIG_DIR to the directory containing your .aws profile}:/home/trino/.aws:ro

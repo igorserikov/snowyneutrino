@@ -96,6 +96,8 @@ uvicorn snowtrino.main:app --reload
 
 Trino is available at `http://localhost:8080`, RustFS's S3 API at `http://localhost:9000`, and the RustFS console at `http://localhost:9001` (demo credentials: `minioadmin` / `minioadmin`). Stop the mock services with `docker compose -f docker-compose.mock.yml down`. This preserves named volumes; add `-v` only when you want to delete the local PostgreSQL and RustFS data.
 
+The mock Trino also loads an `iceberg_glue` catalog for AWS Glue. It is visible without AWS credentials, but queries to it need an authenticated AWS profile; pass it with the `docker-compose.mock.glue.yml` overlay. See [LABA.md](LABA.md#94-подключить-glue-из-локального-mock) for setup and examples.
+
 ## Run locally with Terraform-managed Trino
 
 Requirements: Docker Desktop and Terraform 1.5 or newer installed and available in `PATH`. This setup runs the API and its embedded worker on the host, uses SQLite, and lets Terraform create the Trino container. Copy the local example to `.env`:
@@ -123,7 +125,7 @@ The `/api/v1` endpoints cover cluster create/list/details/start/stop/scale/delet
 ## Current implementation boundary
 
 - The mock provider connects the default local cluster to the Trino service in Docker Compose. The local provider uses Terraform and the Docker provider to create one standalone Trino container.
-- AWS cluster creation provisions a VPC and one EC2 instance, installs Docker through user data, and runs the same `trinodb/trino` image used by the local Docker provider. Each instance gets the Hive/Glue and TPC-H catalog files. Terraform state is isolated by cluster ID under `terraform-data/aws/`.
+- AWS cluster creation provisions a VPC and one EC2 instance, installs Docker through user data, and runs the same `trinodb/trino` image used by the local Docker provider. Each instance gets TPC-H, Hive/Glue, and Iceberg/Glue catalogs. Terraform state is isolated by cluster ID under `terraform-data/aws/`.
 - `TerraformAdapter` uses argument-list subprocess calls with timeouts and bounded output. The Docker image includes Terraform CLI. AWS credentials are read through the standard AWS credential chain; access keys are never passed as Terraform variables.
 - Azure and GCP cannot be created through the API; AWS is currently the only cloud provider supported.
 - Authentication is not implemented. Keep this service on a trusted local network until an authentication and authorization layer is added.
@@ -145,7 +147,7 @@ Set `AWS_ALLOWED_CIDRS` in `.env` to comma-separated, restricted IPv4 CIDRs befo
 
 AWS startup installs Docker and pulls the Trino image through EC2 user data. The control plane waits up to `AWS_TRINO_STARTUP_TIMEOUT_SECONDS` (default `600`) for the Trino endpoint to become ready; increase it in `.env` if first boot needs longer.
 
-SnowTrino creates a private, uniquely named S3 warehouse bucket in the selected region and configures the `hive` catalog with AWS Glue. The EC2 instance profile grants Trino access to that bucket, which is also shown on the cluster page. The Snowflake-style `COPY INTO` workflow can read stage files and write Hive data there. The bucket uses server-side encryption and public access blocks. It remains after the EC2 cluster is deleted so stored data is preserved; delete the bucket separately when you no longer need it. The AWS credentials used by SnowTrino need permission to create buckets and configure bucket encryption and public access blocks.
+SnowTrino creates a private, uniquely named S3 warehouse bucket in the selected region and configures the `hive` and `iceberg` catalogs with AWS Glue. The EC2 instance profile grants Trino access to Glue and that bucket, which is also shown on the cluster page. The Snowflake-style `COPY INTO` workflow can read stage files and write Hive data there. The bucket uses server-side encryption and public access blocks. It remains after the EC2 cluster is deleted so stored data is preserved; delete the bucket separately when you no longer need it. The AWS credentials used by SnowTrino need permission to create buckets and configure bucket encryption and public access blocks.
 
 AWS clusters can be retried after a provisioning failure and deleted through the UI/API, including while provisioning. Deleting runs `terraform destroy` for that cluster's state. AWS Stop is not available yet. Terraform state currently stays on the SnowTrino host/container filesystem; keep `terraform-data/aws/` backed up and do not run multiple workers against the same local state. Configure a remote backend with locking before running multi-instance deployments. AWS infrastructure incurs charges while it exists.
 

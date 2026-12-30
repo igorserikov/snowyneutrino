@@ -1,0 +1,7 @@
+connector.name=iceberg
+iceberg.catalog.type=glue
+hive.metastore.glue.region=${region}
+hive.metastore.glue.default-warehouse-dir=s3://${bucket}/iceberg-warehouse/
+
+fs.native-s3.enabled=true
+s3.region=${region}

@@ -254,3 +254,108 @@ docker compose -f docker-compose.mock.yml down
 ```
 
 Именованные volumes сохраняют PostgreSQL и RustFS после остановки. `docker compose down -v` удаляет эти локальные volumes вместе с данными.
+
+## 9. AWS Glue и Iceberg
+
+В AWS у Trino есть три каталога: `tpch`, `hive` и `iceberg`. Каталог `hive` использует Glue для Hive-таблиц, а отдельный каталог `iceberg` использует Iceberg connector с `iceberg.catalog.type=glue`. Оба обращаются к AWS Glue Data Catalog; файлы таблиц лежат в S3. Эта конфигурация устанавливается только на EC2-кластер, созданный в AWS. Локальный mock использует другой Iceberg catalog на Hive Metastore в Compose.
+
+### 9.1 Создать AWS-кластер
+
+Перед запуском API настройте AWS credential chain и укажите в `.env` ограниченный CIDR для доступа к Trino:
+
+```powershell
+aws sso login --profile <profile>
+$env:AWS_PROFILE = '<profile>'
+```
+
+Задайте `AWS_ALLOWED_CIDRS` в `.env`, например `203.0.113.10/32` (замените адрес на свой реальный публичный IPv4 CIDR). В dashboard создайте кластер с `provider: "AWS"`, задайте имя, регион и тип EC2. Операция создаст EC2 с Docker, загрузит каталоги `hive`, `iceberg` и `tpch`, затем дождётся готовности Trino. Для запуска также нужны Terraform и права AWS на создание сетевых ресурсов, EC2, IAM-роли и S3 warehouse.
+
+### 9.2 Проверить Glue-каталоги
+
+Откройте SQL-страницу AWS-кластера и выполните запросы по одному:
+
+```sql
+SHOW CATALOGS;
+SHOW SCHEMAS FROM iceberg;
+SHOW SCHEMAS FROM hive;
+```
+
+Каталоги `hive` и `iceberg` подключены к одному Glue Data Catalog, поэтому созданная база (schema) видна через оба каталога. Используйте уникальную schema для таблиц каждого формата и читайте таблицу через каталог её формата.
+
+### 9.3 Создать Iceberg-таблицу в Glue
+
+Создайте schema в Glue через Iceberg catalog. Для schema без `location` Trino использует `iceberg-warehouse` в S3-бакете кластера:
+
+```sql
+CREATE SCHEMA iceberg.lab_glue_iceberg;
+```
+
+Создайте таблицу и добавьте записи:
+
+```sql
+CREATE TABLE iceberg.lab_glue_iceberg.events (
+    id bigint,
+    message varchar
+)
+WITH (format = 'PARQUET');
+```
+
+```sql
+INSERT INTO iceberg.lab_glue_iceberg.events VALUES
+    (1, 'Iceberg table registered in Glue'),
+    (2, 'Data files stored in S3');
+```
+
+Проверьте Iceberg catalog и прочитайте строки:
+
+```sql
+SHOW TABLES FROM iceberg.lab_glue_iceberg;
+SHOW CREATE TABLE iceberg.lab_glue_iceberg.events;
+SELECT * FROM iceberg.lab_glue_iceberg.events ORDER BY id;
+```
+
+Метаданные Iceberg регистрируются в Glue, а файлы данных и Iceberg metadata хранятся в S3. EC2 instance profile даёт Trino доступ к Glue и warehouse bucket без статических AWS-ключей в catalog properties. Удаление EC2-кластера сохраняет S3-бакет и Glue-объекты; при очистке удалите таблицу и schema через Trino, если они больше не нужны.
+
+### 9.4 Подключить Glue из локального mock
+
+В mock всегда загружается отдельный каталог `iceberg_glue`, настроенный на AWS Glue. Без AWS-профиля Trino и остальные mock-каталоги запускаются независимо, но запросы к `iceberg_glue` завершаются ошибкой доступа. Стандартный `iceberg` по-прежнему использует локальные Hive Metastore и RustFS. Чтобы обращаться к AWS Glue и S3, добавьте к запуску Compose-файл, который передаёт Trino AWS-профиль.
+
+В PowerShell войдите в AWS и передайте Trino путь к локальной папке `.aws`. Если `AWS_PROFILE` не задан, overlay использует профиль `default`; для именованного профиля задайте его явно:
+
+```powershell
+aws sso login --profile <profile>
+$env:AWS_PROFILE = '<profile>'
+$env:AWS_CONFIG_DIR = "$env:USERPROFILE\.aws"
+$env:AWS_REGION = 'eu-north-1'
+docker compose -f docker-compose.mock.yml -f docker-compose.mock.glue.yml up --build -d --remove-orphans
+```
+
+В `trino/mock-catalog/iceberg_glue.properties` Glue region и S3 region по умолчанию указаны как `eu-north-1`. Если используете другой регион, поменяйте его в этом файле и задайте тот же `AWS_REGION` перед запуском Compose. Каталог виден в mock Trino; запросы к Glue требуют AWS-профиль:
+
+```sql
+SHOW CATALOGS;
+SHOW SCHEMAS FROM iceberg_glue;
+```
+
+Для создания таблиц укажите существующий AWS S3 bucket, к которому у профиля есть Glue и S3 read/write права. Замените `my-existing-bucket` на имя своего bucket:
+
+```sql
+CREATE SCHEMA iceberg_glue.lab_glue_mock
+WITH (location = 's3://my-existing-bucket/snowtrino/lab_glue_mock/');
+```
+
+```sql
+CREATE TABLE iceberg_glue.lab_glue_mock.events (
+    id bigint,
+    message varchar
+)
+WITH (format = 'PARQUET');
+```
+
+```sql
+INSERT INTO iceberg_glue.lab_glue_mock.events VALUES
+    (1, 'Glue metadata with S3 data');
+SELECT * FROM iceberg_glue.lab_glue_mock.events;
+```
+
+Эти операции создают реальные metadata в AWS Glue и файлы в указанном AWS S3 bucket; они не используют RustFS. Удаляйте созданные Glue schema и таблицы через Trino, если они больше не нужны. Остановить Compose с Glue-профилем можно той же командой файлов с `down` вместо `up`.
